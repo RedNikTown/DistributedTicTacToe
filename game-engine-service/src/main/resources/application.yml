@@ -1,0 +1,15 @@
+server:
+  port: 8081
+
+spring:
+  application:
+    name: game-engine-service
+
+# Return full ProblemDetail bodies (including the "detail" message) to callers.
+  mvc:
+    problemdetails:
+      enabled: true
+
+logging:
+  level:
+    org.example.engine: INFO

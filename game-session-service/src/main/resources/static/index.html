@@ -1,0 +1,308 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8"/>
+    <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+    <title>Distributed Tic Tac Toe</title>
+    <style>
+        :root {
+            --bg: #0f172a;
+            --panel: #1e293b;
+            --accent: #38bdf8;
+            --x: #f87171;
+            --o: #4ade80;
+            --muted: #94a3b8;
+            --text: #e2e8f0;
+        }
+
+        * { box-sizing: border-box; }
+
+        body {
+            margin: 0;
+            font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+            background: var(--bg);
+            color: var(--text);
+            min-height: 100vh;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            padding: 32px 16px;
+        }
+
+        h1 { margin: 0 0 4px; font-size: 1.6rem; }
+        .subtitle { color: var(--muted); margin-bottom: 24px; font-size: 0.9rem; }
+
+        .layout {
+            display: flex;
+            gap: 24px;
+            flex-wrap: wrap;
+            justify-content: center;
+            align-items: flex-start;
+        }
+
+        .panel {
+            background: var(--panel);
+            border-radius: 12px;
+            padding: 20px;
+            box-shadow: 0 10px 30px rgba(0, 0, 0, 0.3);
+        }
+
+        .board {
+            display: grid;
+            grid-template-columns: repeat(3, 96px);
+            grid-template-rows: repeat(3, 96px);
+            gap: 8px;
+        }
+
+        .cell {
+            background: #0b1220;
+            border-radius: 10px;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            font-size: 3rem;
+            font-weight: 700;
+            transition: transform 0.1s ease, background 0.2s ease;
+        }
+        .cell.filled { animation: pop 0.18s ease; }
+        .cell.x { color: var(--x); }
+        .cell.o { color: var(--o); }
+        @keyframes pop { from { transform: scale(0.7); } to { transform: scale(1); } }
+
+        .controls { margin-bottom: 16px; display: flex; gap: 12px; align-items: center; }
+
+        button {
+            background: var(--accent);
+            color: #04222e;
+            border: none;
+            padding: 12px 22px;
+            font-size: 1rem;
+            font-weight: 700;
+            border-radius: 8px;
+            cursor: pointer;
+        }
+        button:disabled { opacity: 0.5; cursor: not-allowed; }
+
+        .status {
+            margin-top: 16px;
+            font-size: 1.1rem;
+            font-weight: 600;
+            min-height: 1.4rem;
+        }
+        .status .badge {
+            display: inline-block;
+            padding: 3px 10px;
+            border-radius: 999px;
+            font-size: 0.8rem;
+            margin-left: 8px;
+            background: #0b1220;
+            color: var(--muted);
+        }
+
+        .error {
+            margin-top: 12px;
+            color: #fca5a5;
+            background: rgba(248, 113, 113, 0.12);
+            border: 1px solid rgba(248, 113, 113, 0.4);
+            border-radius: 8px;
+            padding: 10px 12px;
+            display: none;
+            max-width: 320px;
+        }
+
+        .history-panel { width: 260px; }
+        .history-panel h2 { font-size: 1rem; margin: 0 0 12px; color: var(--muted); }
+        #history { list-style: none; margin: 0; padding: 0; max-height: 320px; overflow-y: auto; }
+        #history li {
+            padding: 6px 10px;
+            border-radius: 6px;
+            margin-bottom: 4px;
+            background: #0b1220;
+            font-size: 0.9rem;
+            display: flex;
+            justify-content: space-between;
+        }
+        #history li .sym-x { color: var(--x); font-weight: 700; }
+        #history li .sym-o { color: var(--o); font-weight: 700; }
+        #history .empty { color: var(--muted); background: none; }
+
+        .session-id { color: var(--muted); font-size: 0.75rem; margin-top: 12px; word-break: break-all; }
+    </style>
+</head>
+<body>
+<h1>Distributed Tic Tac Toe</h1>
+<div class="subtitle">The microservices play against each other &mdash; you just watch.</div>
+
+<div class="layout">
+    <div class="panel">
+        <div class="controls">
+            <button id="startBtn">Start Simulation</button>
+        </div>
+        <div class="board" id="board"></div>
+        <div class="status" id="status">Press &ldquo;Start Simulation&rdquo; to begin.</div>
+        <div class="error" id="error"></div>
+        <div class="session-id" id="sessionId"></div>
+    </div>
+
+    <div class="panel history-panel">
+        <h2>Move history</h2>
+        <ul id="history">
+            <li class="empty">No moves yet.</li>
+        </ul>
+    </div>
+</div>
+
+<script>
+    const boardEl = document.getElementById('board');
+    const statusEl = document.getElementById('status');
+    const errorEl = document.getElementById('error');
+    const historyEl = document.getElementById('history');
+    const startBtn = document.getElementById('startBtn');
+    const sessionIdEl = document.getElementById('sessionId');
+
+    let eventSource = null;
+
+    // Build the 9 cells once.
+    const cells = [];
+    for (let i = 0; i < 9; i++) {
+        const cell = document.createElement('div');
+        cell.className = 'cell';
+        boardEl.appendChild(cell);
+        cells.push(cell);
+    }
+
+    const STATUS_LABEL = {
+        IN_PROGRESS: 'In progress',
+        X_WON: 'X wins!',
+        O_WON: 'O wins!',
+        DRAW: 'Draw'
+    };
+
+    function showError(message) {
+        errorEl.textContent = message;
+        errorEl.style.display = 'block';
+    }
+
+    function clearError() {
+        errorEl.style.display = 'none';
+        errorEl.textContent = '';
+    }
+
+    function renderBoard(board) {
+        board.forEach((value, i) => {
+            const cell = cells[i];
+            const desired = value || '';
+            if (cell.textContent !== desired) {
+                cell.textContent = desired;
+                cell.className = 'cell' + (value ? ' filled ' + value.toLowerCase() : '');
+            }
+        });
+    }
+
+    function renderStatus(session) {
+        const label = STATUS_LABEL[session.status] || session.status;
+        const turn = session.status === 'IN_PROGRESS' && session.nextTurn
+            ? `<span class="badge">Next: ${session.nextTurn}</span>`
+            : '';
+        statusEl.innerHTML = label + turn;
+    }
+
+    function renderHistory(moves) {
+        if (!moves || moves.length === 0) {
+            historyEl.innerHTML = '<li class="empty">No moves yet.</li>';
+            return;
+        }
+        historyEl.innerHTML = moves.map(m => {
+            const cls = m.symbol === 'X' ? 'sym-x' : 'sym-o';
+            return `<li><span>#${m.moveNumber} <span class="${cls}">${m.symbol}</span></span><span>cell ${m.position}</span></li>`;
+        }).join('');
+        historyEl.scrollTop = historyEl.scrollHeight;
+    }
+
+    function render(session) {
+        renderBoard(session.board);
+        renderStatus(session);
+        renderHistory(session.moves);
+    }
+
+    function finish() {
+        if (eventSource) {
+            eventSource.close();
+            eventSource = null;
+        }
+        startBtn.disabled = false;
+    }
+
+    async function startSimulation() {
+        clearError();
+        startBtn.disabled = true;
+        statusEl.textContent = 'Creating session…';
+        historyEl.innerHTML = '<li class="empty">No moves yet.</li>';
+
+        let session;
+        try {
+            const res = await fetch('/sessions', { method: 'POST' });
+            if (!res.ok) {
+                throw new Error(await describeError(res));
+            }
+            session = await res.json();
+        } catch (e) {
+            showError('Could not create a session: ' + e.message);
+            startBtn.disabled = false;
+            return;
+        }
+
+        sessionIdEl.textContent = 'Session: ' + session.sessionId;
+        render(session);
+
+        // Subscribe to live updates first, then trigger the simulation once connected.
+        eventSource = new EventSource(`/sessions/${session.sessionId}/events`);
+
+        eventSource.addEventListener('state', (evt) => {
+            render(JSON.parse(evt.data));
+        });
+
+        eventSource.addEventListener('completed', (evt) => {
+            render(JSON.parse(evt.data));
+            finish();
+        });
+
+        eventSource.addEventListener('failed', (evt) => {
+            const data = JSON.parse(evt.data);
+            showError(data.message || 'Simulation failed.');
+            finish();
+        });
+
+        eventSource.onerror = () => {
+            // Fires on transport problems (and after the server closes the stream).
+            if (eventSource && eventSource.readyState === EventSource.CLOSED) {
+                return;
+            }
+        };
+
+        eventSource.onopen = async () => {
+            try {
+                const res = await fetch(`/sessions/${session.sessionId}/simulate`, { method: 'POST' });
+                if (!res.ok) {
+                    throw new Error(await describeError(res));
+                }
+            } catch (e) {
+                showError('Could not start the simulation: ' + e.message);
+                finish();
+            }
+        };
+    }
+
+    async function describeError(res) {
+        try {
+            const problem = await res.json();
+            return problem.detail || problem.title || (`HTTP ${res.status}`);
+        } catch {
+            return `HTTP ${res.status}`;
+        }
+    }
+
+    startBtn.addEventListener('click', startSimulation);
+</script>
+</body>
+</html>
